@@ -21,7 +21,25 @@
   </style>
 </head>
 <body class="p-4 md:p-8 text-slate-700">
-  <div class="max-w-5xl mx-auto space-y-6">
+
+  <!-- กล่อง Login -->
+  <div id="loginBox" class="max-w-sm mx-auto mt-20 card rounded-2xl p-6 shadow-sm">
+    <h2 class="text-xl font-semibold text-slate-800 mb-1">เข้าสู่ระบบ</h2>
+    <p class="text-sm text-slate-500 mb-4">IT Store — กรุณาเข้าสู่ระบบก่อนจัดการสินค้า</p>
+    <form id="loginForm" class="space-y-3">
+      <input id="loginEmail" type="email" placeholder="Email" required
+        class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300" />
+      <input id="loginPassword" type="password" placeholder="Password" required
+        class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300" />
+      <button type="submit"
+        class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-medium transition">
+        เข้าสู่ระบบ
+      </button>
+    </form>
+  </div>
+
+  <!-- ส่วนจัดการสินค้า (ซ่อนไว้ก่อนจนกว่าจะล็อกอิน) -->
+  <div id="appSection" class="hidden max-w-5xl mx-auto space-y-6">
     <!-- Config Warning -->
     <div id="configWarning" class="hidden rounded-2xl bg-amber-50 border border-amber-200 p-4 text-sm text-amber-800">
       <strong>ยังไม่ได้ตั้งค่า Firebase:</strong> กรุณานำค่า <code>firebaseConfig</code> จาก Firebase Console มาวางแทนที่ในไฟล์ <code>index.html</code> ก่อนใช้งาน
@@ -37,12 +55,16 @@
         <h1 class="text-2xl font-semibold text-slate-800 mt-2">IT Store — Document Database</h1>
         <p class="text-sm text-slate-500">ระบบคลังสินค้าตัวอย่าง CRUD (Create, Read, Update, Delete) แบบ Schema-less</p>
       </div>
-      <div class="flex flex-wrap gap-2">
+      <div class="flex flex-wrap gap-2 items-center">
         <button id="btnSeed" class="px-4 py-2 rounded-xl bg-emerald-100 hover:bg-emerald-200 text-emerald-800 text-sm font-medium transition">
           + โหลดข้อมูลตัวอย่าง
         </button>
         <button id="btnClear" class="px-4 py-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-700 text-sm font-medium transition">
           ล้าง Collection
+        </button>
+        <span class="px-3 py-2 text-sm text-slate-500">ผู้ใช้: <b id="userEmail"></b></span>
+        <button id="btnLogout" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium transition">
+          ออกจากระบบ
         </button>
       </div>
     </header>
@@ -105,20 +127,25 @@
       getFirestore, collection, addDoc, updateDoc, deleteDoc,
       doc, onSnapshot, query, orderBy, getDocs, writeBatch
     } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+    import {
+      getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged
+    } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 
     // ============================================================
     // วางค่า firebaseConfig จาก Firebase Console ที่นี่
     // ============================================================
     const firebaseConfig = {
       apiKey: "AIzaSyB-t6-viUEX_eL1vqI0pWU5up7kKPP7pgE",
-  authDomain: "it-store-lab-2c977.firebaseapp.com",
-  projectId: "it-store-lab-2c977",
-  storageBucket: "it-store-lab-2c977.firebasestorage.app",
-  messagingSenderId: "964668718126",
-  appId: "1:964668718126:web:7ed491f5797d419b8e73bf"
+      authDomain: "it-store-lab-2c977.firebaseapp.com",
+      projectId: "it-store-lab-2c977",
+      storageBucket: "it-store-lab-2c977.firebasestorage.app",
+      messagingSenderId: "964668718126",
+      appId: "1:964668718126:web:7ed491f5797d419b8e73bf"
     };
 
     if (firebaseConfig.apiKey === "YOUR_API_KEY") {
+      document.getElementById("loginBox").classList.add("hidden");
+      document.getElementById("appSection").classList.remove("hidden");
       document.getElementById("configWarning").classList.remove("hidden");
       document.getElementById("docList").innerHTML = `
         <div class="card rounded-2xl p-10 text-center text-amber-700">
@@ -129,6 +156,7 @@
 
     const app = initializeApp(firebaseConfig);
     const db = getFirestore(app);
+    const auth = getAuth(app);
     const productsCol = collection(db, "products");
     let allDocs = [];
 
@@ -138,14 +166,34 @@
       return div.innerHTML;
     }
 
-    // 1. READ (Real-time)
-    const q = query(productsCol, orderBy("created_at", "desc"));
-    onSnapshot(q, (snapshot) => {
-      allDocs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-      renderDocuments();
-    }, (error) => {
-      console.error(error);
-      Swal.fire("เชื่อมต่อไม่สำเร็จ", "ตรวจสอบ firebaseConfig หรือสิทธิ์ Firestore Rules (Test Mode)", "error");
+    // 1. READ (Real-time) — เริ่มดึงข้อมูลเฉพาะตอนล็อกอินแล้วเท่านั้น
+    let unsubscribe = null;
+
+    onAuthStateChanged(auth, (user) => {
+      if (user) {
+        // ล็อกอินแล้ว: ซ่อน Login -> แสดงหน้าจัดการสินค้า -> เริ่มฟังข้อมูล
+        document.getElementById("loginBox").classList.add("hidden");
+        document.getElementById("appSection").classList.remove("hidden");
+        document.getElementById("userEmail").textContent = user.email;
+
+        if (unsubscribe) unsubscribe();
+        const q = query(productsCol, orderBy("created_at", "desc"));
+        unsubscribe = onSnapshot(q, (snapshot) => {
+          allDocs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+          renderDocuments();
+        }, (error) => {
+          console.error(error);
+          Swal.fire("เชื่อมต่อไม่สำเร็จ", "ไม่มีสิทธิ์อ่านข้อมูล หรือ Firestore Rules ไม่ถูกต้อง", "error");
+        });
+      } else {
+        // ออกจากระบบ: หยุดฟังข้อมูลทันที -> ซ่อนหน้าจัดการสินค้า -> แสดง Login
+        if (unsubscribe) { unsubscribe(); unsubscribe = null; }
+        allDocs = [];
+        document.getElementById("docList").innerHTML = "";
+        document.getElementById("docCount").textContent = "0";
+        document.getElementById("appSection").classList.add("hidden");
+        document.getElementById("loginBox").classList.remove("hidden");
+      }
     });
 
     function renderDocuments() {
@@ -317,6 +365,25 @@
     });
 
     document.getElementById("searchInput").addEventListener("input", renderDocuments);
+
+    // Login
+    document.getElementById("loginForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await signInWithEmailAndPassword(
+          auth,
+          document.getElementById("loginEmail").value.trim(),
+          document.getElementById("loginPassword").value
+        );
+        e.target.reset();
+      } catch (err) {
+        console.error(err);
+        Swal.fire("เข้าสู่ระบบไม่สำเร็จ", "อีเมลหรือรหัสผ่านไม่ถูกต้อง", "error");
+      }
+    });
+
+    // Logout
+    document.getElementById("btnLogout").addEventListener("click", () => signOut(auth));
   </script>
 </body>
 </html>
